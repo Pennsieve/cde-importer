@@ -33,6 +33,34 @@ class TokenTest(unittest.TestCase):
         with self.assertRaises(CL.AuthError):
             CL.get_token("api", env={})
 
+    def test_compute_node_session_token(self):
+        env = {"SESSION_TOKEN": " s ", "REFRESH_TOKEN": "r"}
+        self.assertEqual(CL.get_token("api", env=env), "s")
+
+    def test_api_key_wins_over_node_session(self):
+        env = {"PENNSIEVE_API_KEY": "k", "PENNSIEVE_API_SECRET": "x", "SESSION_TOKEN": "s"}
+        with mock.patch.object(CL, "_initiate_auth", return_value="key-tok") as ia:
+            self.assertEqual(CL.get_token("api", env=env, renew=True), "key-tok")
+        ia.assert_called_once_with("api", "USER_PASSWORD_AUTH", {"USERNAME": "k", "PASSWORD": "x"})
+
+    def test_renew_uses_refresh_token(self):
+        env = {"SESSION_TOKEN": "s", "REFRESH_TOKEN": " r "}
+        with mock.patch.object(CL, "_initiate_auth", return_value="fresh") as ia:
+            self.assertEqual(CL.get_token("api", env=env, renew=True), "fresh")
+        ia.assert_called_once_with("api", "REFRESH_TOKEN_AUTH", {"REFRESH_TOKEN": "r"})
+
+    def test_renew_without_refresh_token_keeps_session(self):
+        self.assertEqual(CL.get_token("api", env={"SESSION_TOKEN": "s"}, renew=True), "s")
+
+    def test_initiate_auth_uses_token_pool_client(self):
+        cfg = _Resp(json.dumps({"region": "us-east-1", "tokenPool": {"appClientId": "cid"}}))
+        res = _Resp(json.dumps({"AuthenticationResult": {"AccessToken": "a"}}))
+        with mock.patch.object(CL.urllib.request, "urlopen", side_effect=[cfg, res]) as uo:
+            self.assertEqual(CL._initiate_auth("https://api", "REFRESH_TOKEN_AUTH", {"REFRESH_TOKEN": "r"}), "a")
+        req = uo.call_args_list[1].args[0]
+        self.assertEqual(json.loads(req.data), {"AuthParameters": {"REFRESH_TOKEN": "r"},
+                                                "AuthFlow": "REFRESH_TOKEN_AUTH", "ClientId": "cid"})
+
     def test_headers_carry_origin(self):
         h = CL.api2_headers("tok")
         self.assertEqual(h["Authorization"], "Bearer tok")
@@ -191,6 +219,15 @@ class AuthTest(unittest.TestCase):
             self.assertEqual(a.token, "t3")
             self.assertEqual(str(a), "t3")
         self.assertEqual(gt.call_count, 3)
+
+    def test_first_token_is_obtained_later_ones_renewed(self):
+        now = [1000.0]
+        with mock.patch.object(CL, "get_token", side_effect=["t1", "t2"]) as gt:
+            a = CL.Auth("api", env={}, max_age=100, clock=lambda: now[0])
+            self.assertEqual(a.token, "t1")
+            now[0] += 101
+            self.assertEqual(a.token, "t2")
+        self.assertEqual([c.kwargs["renew"] for c in gt.call_args_list], [False, True])
 
     def test_headers_use_current_token(self):
         with mock.patch.object(CL, "get_token", return_value="tok"):

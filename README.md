@@ -12,7 +12,7 @@ reader and calls into this package.
 Pin a tag in the application's `requirements.txt`:
 
 ```
-cde-importer @ git+https://github.com/Pennsieve/cde-importer@v0.2.2
+cde-importer @ git+https://github.com/Pennsieve/cde-importer@v0.2.3
 ```
 
 Python 3.13, no runtime dependencies.
@@ -33,7 +33,7 @@ Python 3.13, no runtime dependencies.
 ```python
 from cde_importer import client, models, report, transform, verify
 
-token = client.get_token(api)                      # PENNSIEVE_API_KEY + PENNSIEVE_API_SECRET
+token = client.Auth(api)                           # PENNSIEVE_SESSION_TOKEN, API key + secret, or the node's SESSION_TOKEN
 dataset_q, model_ids = client.connect(api2, token, dataset_node)
 models.check_models(api2, token, dataset_node)     # raises ModelDriftError on drift
 
