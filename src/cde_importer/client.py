@@ -3,7 +3,9 @@ Metadata-service client: Pennsieve auth, model id resolution, and loading a
 payload (records + relationships) into a dataset in dependency order.
 
 Auth: PENNSIEVE_SESSION_TOKEN, else PENNSIEVE_API_KEY + PENNSIEVE_API_SECRET
-exchanged for a Cognito access token. All api2 calls carry the Origin header.
+exchanged for a Cognito access token, else the compute node's SESSION_TOKEN
+(the run owner's session, renewed with REFRESH_TOKEN). All api2 calls carry
+the Origin header.
 """
 import http.client
 import json
@@ -70,20 +72,32 @@ class ApiError(Exception):
         self.label, self.code, self.body = label, code, body
 
 
-def get_token(api, env=os.environ):
+def get_token(api, env=os.environ, renew=False):
+    """An access token from the first credentials found. renew=True asks for a
+    fresh one: only the compute node's session can be renewed (REFRESH_TOKEN);
+    the other sources return what they always return."""
     tok = env.get("PENNSIEVE_SESSION_TOKEN")
     if tok:
         return tok.strip()
     key, secret = env.get("PENNSIEVE_API_KEY"), env.get("PENNSIEVE_API_SECRET")
-    if not (key and secret):
-        raise AuthError("Set PENNSIEVE_SESSION_TOKEN, or PENNSIEVE_API_KEY + PENNSIEVE_API_SECRET.")
+    if key and secret:
+        return _initiate_auth(api, "USER_PASSWORD_AUTH", {"USERNAME": key, "PASSWORD": secret})
+    # Compute nodes no longer pass a node API key; a processor gets the run
+    # owner's session as SESSION_TOKEN / REFRESH_TOKEN instead.
+    tok, refresh = env.get("SESSION_TOKEN"), env.get("REFRESH_TOKEN")
+    if renew and refresh:
+        return _initiate_auth(api, "REFRESH_TOKEN_AUTH", {"REFRESH_TOKEN": refresh.strip()})
+    if tok:
+        return tok.strip()
+    raise AuthError("Set PENNSIEVE_SESSION_TOKEN, or PENNSIEVE_API_KEY + PENNSIEVE_API_SECRET "
+                    "(on a compute node, SESSION_TOKEN is set for the run).")
+
+
+def _initiate_auth(api, flow, params):
     cfg = json.load(urllib.request.urlopen(f"{api}/authentication/cognito-config", timeout=TIMEOUT))
     client_id = cfg["tokenPool"]["appClientId"]
     region = cfg["region"]
-    body = json.dumps({
-        "AuthParameters": {"USERNAME": key, "PASSWORD": secret},
-        "AuthFlow": "USER_PASSWORD_AUTH", "ClientId": client_id,
-    }).encode()
+    body = json.dumps({"AuthParameters": params, "AuthFlow": flow, "ClientId": client_id}).encode()
     req = urllib.request.Request(
         f"https://cognito-idp.{region}.amazonaws.com/", data=body,
         headers={"Content-Type": "application/x-amz-json-1.1",
@@ -114,7 +128,7 @@ class Auth:
         return self._token
 
     def refresh(self):
-        self._token = get_token(self.api, self.env)
+        self._token = get_token(self.api, self.env, renew=self._token is not None)
         self._issued = self.clock()
         log.info("token %s", "renewed" if self._issued else "obtained")
         return self._token
